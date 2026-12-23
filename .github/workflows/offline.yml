@@ -108,7 +108,7 @@ jobs:
                   m = re.search(r"No module named ['\"]([A-Za-z_][A-Za-z0-9_.]*)['\"]", value)
                   if kind == "ModuleNotFoundError" and m:
                       root = m.group(1).split(".")[0]
-                      dep = root if root in public_dependencies else "unlisted"
+                      dep = root if root in public_dependencies or (root in {"test_incremental_regime", "test_strategy_trade_ledger", "test_signal_replay"} and f"tests/ati/{root}.py" in tracked) else "unlisted"
                   return kind, dep
               records = {}
               active = None
