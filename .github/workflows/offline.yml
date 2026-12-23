@@ -48,7 +48,13 @@ jobs:
           pattern = re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{50,}\b|\bAKIA[0-9A-Z]{16}\b|\bsk_live_[A-Za-z0-9]{20,}\b")
           for f in filter(None, files):
               p = pathlib.Path(f)
-              if p.is_symlink() or (p.name.startswith(".env") and p.name != ".env.example") or p.suffix.lower() in {".pem", ".key", ".p12", ".pfx", ".sqlite", ".sqlite3", ".db"}:
+              if p.is_symlink():
+                  # Only this exact tracked relative documentation link was verified.
+                  # Its target is independently scanned as a regular tracked file.
+                  if f == "CLAUDE.md" and str(p.readlink()) == "AGENTS.md" and pathlib.Path("AGENTS.md").is_file() and not pathlib.Path("AGENTS.md").is_symlink():
+                      continue
+                  suspicious += 1
+              elif (p.name.startswith(".env") and p.name != ".env.example") or p.suffix.lower() in {".pem", ".key", ".p12", ".pfx", ".sqlite", ".sqlite3", ".db"}:
                   suspicious += 1
               elif p.is_file() and pattern.search(p.read_bytes()):
                   suspicious += 1
