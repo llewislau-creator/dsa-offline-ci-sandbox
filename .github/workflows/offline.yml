@@ -83,13 +83,59 @@ jobs:
             local result=0
             "$@" >"$log" 2>&1 || result=$?
             echo "$label exit_code=$result"
-            python - "$log" <<'PY'
-          import re, sys
-          for line in open(sys.argv[1], errors="replace"):
+            python - "$log" "$label" <<'PY'
+          import re, subprocess, sys
+          # Never echo traceback text, exception messages, environment or raw node IDs.
+          # Only fixed labels, numeric counts, and verified public tracked test paths.
+          label = sys.argv[2]
+          lines = open(sys.argv[1], errors="replace").read().splitlines()
+          counts = re.compile(r"\b(\d+) (failed|passed|skipped|deselected|errors?|xfailed|xpassed)\b")
+          for line in lines:
               if re.fullmatch(r"Ran \d+ tests? in [0-9.]+s", line.strip()):
                   print(line.strip())
               elif re.fullmatch(r"=+\s*(?:\d+ (?:failed|passed|skipped|deselected|errors?|xfailed|xpassed)(?:, )?)+\s+in [0-9.]+s(?: \([^)]*\))?\s*=+", line.strip()):
-                  print(line.strip())
+                  print("pytest_counts " + " ".join(f"{kind}={n}" for n, kind in counts.findall(line.split(" in ", 1)[0])))
+          if label == "offline-backend":
+              tracked = set(subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0"))
+              types = {"ModuleNotFoundError", "ImportError", "AttributeError", "RuntimeError", "FileNotFoundError", "PermissionError", "ValueError", "TypeError", "OSError", "AssertionError", "ConnectionError", "TimeoutError", "KeyError", "NameError", "SyntaxError", "IndexError", "SystemExit", "InternalError", "ValidationError", "OperationalError", "UsageError", "UnicodeDecodeError", "NotImplementedError", "RecursionError"}
+              public_dependencies = {"numpy", "pandas", "pytest", "pytest_timeout", "pytest_mock", "pytest_asyncio", "yfinance", "akshare", "futu", "requests", "httpx", "dotenv", "yaml", "sqlalchemy", "pydantic", "pydantic_settings", "fastapi", "starlette", "uvicorn", "openai", "anthropic", "google", "cryptography", "exchange_calendars", "pandas_market_calendars", "pytz", "talib", "scipy", "sklearn", "matplotlib", "redis", "apscheduler", "telegram", "bs4", "lxml", "flask", "aiohttp", "websockets", "supabase", "duckdb", "pyarrow", "polars", "tenacity", "joblib", "rich", "click", "dateutil", "tqdm", "httpcore", "anyio", "orjson", "pydantic_core", "certifi", "alpaca", "backtrader", "vectorbt", "langchain", "langchain_core", "src", "tests", "api", "scripts"}
+              def safe_path(value):
+                  return value if re.fullmatch(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.py", value) and value in tracked else None
+              def classify(value):
+                  m = re.search(r"\b([A-Za-z]+Error|SystemExit):", value)
+                  kind = m.group(1) if m and m.group(1) in types else "unclassified"
+                  dep = "-"
+                  m = re.search(r"No module named ['\"]([A-Za-z_][A-Za-z0-9_.]*)['\"]", value)
+                  if kind == "ModuleNotFoundError" and m:
+                      root = m.group(1).split(".")[0]
+                      dep = root if root in public_dependencies else "unlisted"
+                  return kind, dep
+              records = {}
+              active = None
+              for raw in lines:
+                  line = re.sub(r"\x1b\[[0-9;]*m", "", raw).strip()
+                  header = re.fullmatch(r"_+\s+ERROR collecting ([^\s]+)\s+_+", line)
+                  if header:
+                      active = safe_path(header.group(1))
+                      if active:
+                          records.setdefault(active, ("unclassified", "-"))
+                      continue
+                  if re.match(r"^[=_]{3,}", line):
+                      active = None
+                  if active and re.match(r"^E\s+", line):
+                      kind, dep = classify(line)
+                      if kind != "unclassified":
+                          records[active] = (kind, dep)
+                  summary = re.match(r"^ERROR\s+([^\s:]+\.py)(?:::\S+)?(?:\s+-\s+(.*))?$", line)
+                  if summary:
+                      path = safe_path(summary.group(1))
+                      if path:
+                          kind, dep = classify(summary.group(2) or "")
+                          if kind != "unclassified" or path not in records:
+                              records[path] = (kind, dep)
+              for path, (kind, dep) in sorted(records.items()):
+                  print(f"safe_collect_error file={path} type={kind} dependency={dep}")
+              print(f"safe_collect_error_count={len(records)}")
           PY
             rm -f "$log"
             return "$result"
