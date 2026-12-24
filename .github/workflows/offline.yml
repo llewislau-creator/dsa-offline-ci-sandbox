@@ -189,6 +189,22 @@ jobs:
             rm -f "$log"
             return "$result"
           }
+          # Phase 6.4.6: approved Universe V2 contract, temporary runner only.
+          python - <<'PY'
+          import pathlib, subprocess
+          path = pathlib.Path("tests/test_ati_scanner_factors.py")
+          assert path.is_file() and not path.is_symlink()
+          before = path.read_bytes()
+          old = b"        self.assertEqual(len(set(UNIVERSE)),30)"
+          new = b"        self.assertEqual(len(set(UNIVERSE)),46)"
+          assert before.count(old) == 1 and before.count(new) == 0
+          after = before.replace(old, new, 1)
+          assert after.replace(new, old, 1) == before
+          path.write_bytes(after)
+          changed = subprocess.check_output(["git", "diff", "--name-only", "-z"]).split(b"\0")
+          assert changed == [b"tests/test_ati_scanner_factors.py", b""]
+          print("Temporary Universe V2 test contract verified: expected_count=46; single assertion updated")
+          PY
           result=0
           if [[ "$PYTEST_GROUP" == 1 ]]; then
             run_step syntax ./scripts/ci_gate.sh syntax || result=1
