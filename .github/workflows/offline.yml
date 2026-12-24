@@ -148,7 +148,9 @@ jobs:
             run_step phase63 python -m unittest discover -s tests -p test_phase63_daily_sessions.py -v || result=1
             run_step ati-unit python -m src.services.ati_acceptance || result=1
           fi
-          run_step offline-backend ./scripts/ci_gate.sh offline-tests || result=1
+          # Scope the fixture path to the pytest invocation only, replacing any ambient path.
+          test -d "$PWD/tests/ati"
+          run_step offline-backend env PYTHONPATH="$PWD/tests/ati" ./scripts/ci_gate.sh offline-tests || result=1
           exit "$result"
           SCRIPT
           chmod 700 "$RUNNER_TEMP/run-offline.sh"
