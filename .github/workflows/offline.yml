@@ -84,16 +84,16 @@ jobs:
             "$@" >"$log" 2>&1 || result=$?
             echo "$label exit_code=$result"
             python - "$log" "$label" <<'PY'
-          import re, subprocess, sys
+          import ast, pathlib, re, subprocess, sys
           # Never echo traceback text, exception messages, environment or raw node IDs.
           # Only fixed labels, numeric counts, and verified public tracked test paths.
           label = sys.argv[2]
           lines = open(sys.argv[1], errors="replace").read().splitlines()
-          counts = re.compile(r"\b(\d+) (failed|passed|skipped|deselected|errors?|xfailed|xpassed)\b")
+          counts = re.compile(r"\b(\d+) (failed|passed|skipped|deselected|errors?|xfailed|xpassed|warnings?|rerun|reruns)\b")
           for line in lines:
               if re.fullmatch(r"Ran \d+ tests? in [0-9.]+s", line.strip()):
                   print(line.strip())
-              elif re.fullmatch(r"=+\s*(?:\d+ (?:failed|passed|skipped|deselected|errors?|xfailed|xpassed)(?:, )?)+\s+in [0-9.]+s(?: \([^)]*\))?\s*=+", line.strip()):
+              elif re.fullmatch(r"=+\s*(?:\d+ (?:failed|passed|skipped|deselected|errors?|xfailed|xpassed|warnings?|rerun|reruns)(?:, )?)+\s+in [0-9.]+s(?: \([^)]*\))?\s*=+", line.strip()):
                   print("pytest_counts " + " ".join(f"{kind}={n}" for n, kind in counts.findall(line.split(" in ", 1)[0])))
           if label == "offline-backend":
               tracked = set(subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0"))
@@ -102,8 +102,8 @@ jobs:
               def safe_path(value):
                   return value if re.fullmatch(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.py", value) and value in tracked else None
               def classify(value):
-                  m = re.search(r"\b([A-Za-z]+Error|SystemExit):", value)
-                  kind = m.group(1) if m and m.group(1) in types else "unclassified"
+                  m = re.search(r"\b([A-Za-z]+Error|SystemExit|Failed|Skipped|XFailed|Timeout):", value)
+                  kind = m.group(1) if m and m.group(1) in types else ("AssertionError" if re.match(r"\s*assert\b", value) else "unclassified")
                   dep = "-"
                   m = re.search(r"No module named ['\"]([A-Za-z_][A-Za-z0-9_.]*)['\"]", value)
                   if kind == "ModuleNotFoundError" and m:
@@ -126,7 +126,7 @@ jobs:
                       kind, dep = classify(line)
                       if kind != "unclassified":
                           records[active] = (kind, dep)
-                  summary = re.match(r"^ERROR\s+([^\s:]+\.py)(?:::\S+)?(?:\s+-\s+(.*))?$", line)
+                  summary = re.match(r"^ERROR\s+([^\s:]+\.py)(?:\s+-\s+(.*))?$", line)
                   if summary:
                       path = safe_path(summary.group(1))
                       if path:
@@ -136,6 +136,55 @@ jobs:
               for path, (kind, dep) in sorted(records.items()):
                   print(f"safe_collect_error file={path} type={kind} dependency={dep}")
               print(f"safe_collect_error_count={len(records)}")
+              # Emit only source-verified case names without parameter IDs or exception text.
+              # Read the terminal short-summary section, never the unfiltered traceback.
+              names_cache = {}
+              def safe_case(path, raw_node):
+                  if path not in names_cache:
+                      try:
+                          tree = ast.parse(pathlib.Path(path).read_text(encoding="utf-8"))
+                          names_cache[path] = {node.name for node in ast.walk(tree) if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))}
+                      except (OSError, UnicodeError, SyntaxError):
+                          names_cache[path] = set()
+                  parts = raw_node.split("[", 1)[0].split("::")
+                  if not parts or not all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", part) and part in names_cache[path] for part in parts):
+                      return "unverified"
+                  return "::".join(parts)
+              failures = {}
+              in_summary = False
+              for raw in lines:
+                  line = re.sub(r"\x1b\[[0-9;]*m", "", raw).strip()
+                  if re.fullmatch(r"=+\s*short test summary info\s*=+", line):
+                      in_summary = True
+                      continue
+                  if not in_summary:
+                      continue
+                  if re.match(r"^=+", line):
+                      in_summary = False
+                      continue
+                  match = re.match(r"^(FAILED|ERROR)\s+([A-Za-z0-9_./-]+\.py)::(.+)$", line)
+                  if not match:
+                      continue
+                  status, candidate, rest = match.groups()
+                  path = safe_path(candidate)
+                  if not path:
+                      continue
+                  node, _, detail = rest.partition(" - ")
+                  case = safe_case(path, node)
+                  kind, dep = classify(detail)
+                  # A small fixed vocabulary for common pytest failure forms.
+                  if kind == "unclassified":
+                      if re.match(r"(?i)(?:failed:\s*)?did not raise", detail):
+                          kind = "ExpectedExceptionNotRaised"
+                      elif re.match(r"(?i)(?:failed:\s*)?(?:timeout|timed out)", detail):
+                          kind = "TimeoutError"
+                      elif re.match(r"(?i)assert(?:ion)?\b", detail):
+                          kind = "AssertionError"
+                  key = (status, path, case, kind, dep)
+                  failures[key] = failures.get(key, 0) + 1
+              for (status, path, case, kind, dep), n in sorted(failures.items()):
+                  print(f"safe_test_failure status={status} file={path} case={case} type={kind} dependency={dep} count={n}")
+              print(f"safe_test_failure_count={sum(failures.values())}")
           PY
             rm -f "$log"
             return "$result"
